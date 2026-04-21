@@ -1,0 +1,60 @@
+1. Ön Hazırlık ve Yapılandırma
+oc CLI aracının kurulu olup olmadığı kontrol edilir.
+Ortam değişkenlerinden OpenShift ve TFS kimlik bilgileri okunur.
+RUN_MODE belirlenir (1 = sadece pod'u olmayanlar, 2 = pod'u olup pipeline'ı olmayanlar, 3 = hepsi).
+
+2. OpenShift'e Giriş
+Mevcut oc oturumunun geçerli olup olmadığı kontrol edilir (oc whoami --show-server).
+Geçerli değilse, ortam değişkenlerindeki kullanıcı adı ve parola ile oc login yapılır.
+Bağlantı doğrulanır.
+
+3. Adım 1/3 — Namespace ve Pod Sayımı
+oc get ns -o json ile tüm namespace'ler çekilir.
+kube-*, openshift-*, default, feature-* gibi sistem/özel namespace'ler filtrelenir.
+Kalan her namespace için oc get pods -n <ns> -o json çalıştırılarak:
+Toplam pod sayısı ve çalışan (Running) pod sayısı hesaplanır.
+
+4. Adım 2/3 — TFS Build Definition Taraması
+TFS API ile tüm projeler listelenir (_apis/projects).
+Her projedeki build definition'lar tek tek çekilir.
+Her build definition'ın process > phases > steps içindeki shell script'lerinde ns=... ataması aranır (_extract_ns_from_script).
+Script içindeki değişken atamaları çözümlenir ($VAR, ${VAR} gibi).
+Geçerli bir namespace değeri bulunursa kaydedilir.
+Böylece "hangi pipeline hangi namespace'e deploy ediyor" haritası oluşturulur (ns_to_pipeline).
+Eşleşen her pipeline için ilgili repo'nun son commit tarihi ve committer bilgisi TFS Git API'den alınır.
+
+5. Adım 3/3 — Eşleştirme ve Kategorilere Ayırma
+Her namespace şu kategorilerden birine düşer:
+
+Durum	Kategori
+Pipeline eşleşmesi var + çalışan pod yok
+"Çalışan Pod Yok" listesine eklenir. Son commit tarihine göre eski (≥1 yıl → *), yeni (≤6 ay → ~) veya normal olarak işaretlenir.
+Pipeline eşleşmesi yok + çalışan pod yok
+"Çalışan Pod Yok" listesine "Bulunamadı" olarak eklenir (gri satır).
+Pipeline eşleşmesi yok + çalışan pod var
+"Pod Var – Pipeline Yok" listesine eklenir.
+Pipeline eşleşmesi var + çalışan pod var
+Hiçbir listeye eklenmez (aktif ve sağlıklı kabul edilir).
+
+6. Konsol Raporu
+RUN_MODE'a göre ilgili listeler konsola tablo formatında yazdırılır, ardından genel bir özet basılır (toplam incelenen namespace, eski/yeni/pipeline yok sayıları vs.).
+
+
+7. Excel Oluşturma ve TFS'e Yükleme
+3 sekmeli bir Excel oluşturulur (openpyxl):
+"Çalışan Pod Yok" — namespace, pod bilgisi, proje, repo, son committer, tarih. Eski satırlar kırmızı, yeni satırlar mavi, pipeline'ı olmayanlar gri renkle boyanır.
+"Pod Var – Pipeline Yok" — namespace ve pod bilgisi.
+"Genel Özet" — metrik/değer tablosu.
+Excel dosyası binary olarak TFS Git reposuna (Pipeline-Hunter reposu, master branch, /Cleaner/ klasörü) push edilir (TFS Push API ile base64 encoded içerik gönderilir).
+Özet Akış Diyagramı
+oc login → Namespace listele → Pod say
+    ↓
+TFS'den tüm build definition'ları tara → ns= değerlerini çıkar
+    ↓
+Namespace ↔ Pipeline eşleştir → Commit tarihlerini al
+    ↓
+Kategorilere ayır (pod yok / pod var pipeline yok)
+    ↓
+Konsola raporla → Excel üret → TFS'e yükle
+Temel amaç: OpenShift'te artık kullanılmayan, çalışan pod'u olmayan veya pipeline bağlantısı kopmuş namespace'leri tespit edip temizlik için raporlamak.
+
